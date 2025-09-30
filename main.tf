@@ -54,8 +54,9 @@ locals {
 
   vpc_public_subnets_ids = ! var.vpc_create ? var.vpc_external_public_subnets_ids : module.vpc.public_subnets
 
-  services       = [for k, v in var.services : merge({ "name" : k }, v)]
-  services_count = length(var.services)
+  service_names  = sort(keys(var.services))
+  services       = [for name in local.service_names : merge({ name = name }, var.services[name])]
+  services_count = length(local.service_names)
 
   # ⚠️ remove when https://github.com/hashicorp/terraform/issues/22560 gets fixed
   services_with_sd       = [for s in local.services : s if lookup(s, "service_discovery_enabled", false)]
@@ -185,7 +186,7 @@ resource "aws_ecs_task_definition" "this" {
   count = local.services_count > 0 ? local.services_count : 0
 
   family                   = "${var.name}-${terraform.workspace}-${local.services[count.index].name}"
-  container_definitions    = data.template_file.tasks[count.index].rendered
+  container_definitions    = element(data.template_file.tasks.*.rendered, count.index)
   requires_compatibilities = ["FARGATE"]
   network_mode             = "awsvpc"
   cpu                      = local.services[count.index].cpu
@@ -282,15 +283,15 @@ resource "aws_security_group" "services_dynamic" {
 
   dynamic "ingress" {
     for_each = [for k, v in var.services : k
-    if k != local.services[count.index].name &&
-    contains(lookup(local.services[count.index], "allow_connections_from", []), k)]
+      if k != local.services[count.index].name &&
+      contains(lookup(local.services[count.index], "allow_connections_from", []), k)]
 
     content {
       from_port = local.services[count.index].container_port
       to_port   = local.services[count.index].container_port
       protocol  = "tcp"
       security_groups = [for s in aws_security_group.services : s.id
-      if lookup(s, "name", "") == "${var.name}-${ingress.value}-${terraform.workspace}-services-sg"]
+        if lookup(s, "name", "") == "${var.name}-${ingress.value}-${terraform.workspace}-services-sg"]
     }
   }
 
@@ -413,7 +414,7 @@ resource "aws_ecs_service" "this" {
 
   task_definition = "${aws_ecs_task_definition.this[count.index].family}:${max(
     aws_ecs_task_definition.this[count.index].revision,
-    length(data.aws_ecs_task_definition.this) >= count.index ? data.aws_ecs_task_definition.this[count.index].revision : 1
+    try(element(data.aws_ecs_task_definition.this.*.revision, count.index), 1)
   )}"
 
   deployment_minimum_healthy_percent = 100
@@ -593,7 +594,7 @@ resource "aws_iam_role_policy" "codepipeline" {
 
   name   = "${var.name}-${terraform.workspace}-${local.services[count.index].name}-codepipeline-role-policy"
   role   = aws_iam_role.codepipeline[count.index].id
-  policy = data.template_file.codepipeline[count.index].rendered
+  policy = element(data.template_file.codepipeline.*.rendered, count.index)
 }
 
 resource "aws_codepipeline" "this" {
@@ -745,7 +746,7 @@ resource "aws_cloudwatch_dashboard" "this" {
 
   dashboard_name = "${var.name}-${terraform.workspace}-${local.services[count.index].name}-metrics-dashboard"
 
-  dashboard_body = data.template_file.metric_dashboard[count.index].rendered
+  dashboard_body = element(data.template_file.metric_dashboard.*.rendered, count.index)
 }
 
 ### Remove after ECR as CodePipeline Source gets fully integrated with AWS Provider
@@ -775,7 +776,7 @@ resource "aws_iam_role_policy" "events" {
 
   name   = "${var.name}-${terraform.workspace}-${local.services[count.index].name}-events-role-policy"
   role   = aws_iam_role.events[count.index].id
-  policy = data.template_file.events[count.index].rendered
+  policy = element(data.template_file.events.*.rendered, count.index)
 }
 
 data "template_file" "ecr_event" {
